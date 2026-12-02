@@ -1,6 +1,6 @@
 # mcp_server_by_moonbit
 
-这是我跟着教程用 MoonBit 写的本地记账服务，目前是初版（`0.1.0`）。我用这个项目练习如何通过模型上下文协议（Model Context Protocol，MCP）向 Claude Desktop 等客户端提供工具。服务使用 MoonBit 标准库处理 JSON-RPC 消息，通过标准输入输出（stdio）与客户端通信。
+这是我跟着视频用 MoonBit 复原的本地记账 MCP 服务（`0.1.0`），模块名为 `solenovex/mcp_server`。服务通过 C FFI 调用 `read` 和 `write`，用字符串缓冲和递归分帧处理 JSON-RPC 消息，并通过标准输入输出与 Claude Desktop 等客户端通信。
 
 ## 已实现的功能
 
@@ -22,16 +22,16 @@
 
 ```powershell
 moon test --target native
-moon build --target native --release
+moon build --target native --release --target-dir .\_build\tutorial
 ```
 
 构建完成后，可以直接发送 `tools/list` 请求，确认服务能返回三个记账工具。
 
 ```powershell
-'{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | & '.\_build\native\release\build\cmd\main\main.exe'
+'{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | & '.\_build\tutorial\native\release\build\cmd\main\main.exe'
 ```
 
-如果 MCP 客户端正在运行 `main.exe`，可以退出客户端后重新构建，或者用 `--target-dir` 指定另一个构建目录。指定新目录后，以构建输出中列出的可执行文件路径为准。
+配置示例使用上述构建目录。如果已经有客户端在运行该目录下的 `main.exe`，可以退出客户端后重新构建，或用 `--target-dir` 指定另一个目录。以构建输出中列出的可执行文件路径为准。
 
 ## 接入 Claude Desktop
 
@@ -45,11 +45,11 @@ moon build --target native --release
 | --- | --- |
 | [`expense.mbt`](expense.mbt) | 支出数据结构、分类、金额校验、内存存储和汇总逻辑 |
 | [`cmd/main/`](cmd/main/) | 服务入口、JSON-RPC 请求处理和工具调用 |
-| [`mcp_server_by_moonbit_test.mbt`](mcp_server_by_moonbit_test.mbt)、[`mcp_server_by_moonbit_wbtest.mbt`](mcp_server_by_moonbit_wbtest.mbt) | 记账逻辑的黑盒和白盒测试 |
-| [`video_tutorial/`](video_tutorial/README.mbt.md) | 用于和视频画面对照的代码及对应时间点 |
+| [`mcp_server_test.mbt`](mcp_server_test.mbt)、[`mcp_server_wbtest.mbt`](mcp_server_wbtest.mbt) | 记账逻辑的黑盒和白盒测试 |
+| [`README.mbt.md`](README.mbt.md) | 视频时间点和教学实现说明 |
 
 ## 教程与许可证
 
-本项目参考了 [软件工艺师的 MoonBit 记账 MCP 视频](https://www.bilibili.com/video/BV1AR856oECb)。
+按视频章节查找对应源码和测试时，可以查看时间点索引。[视频对照](README.mbt.md)
 
 许可证为 [Apache-2.0](LICENSE)。

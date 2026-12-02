@@ -1,97 +1,107 @@
 ///|
-extern "C" fn init_stdio() = "expense_init_stdio"
+/// 从文件描述符读取原始字节。输入结束时返回 0。
+#borrow(buf)
+extern "C" fn read_ffi(
+  fd : Int32,
+  buf : FixedArray[Byte],
+  len~ : Int32,
+) -> Int32 = "read"
 
 ///|
-async fn write_reply(line : String) -> Unit {
+/// 将原始字节写入文件描述符，返回实际写入的字节数。
+#borrow(buf)
+extern "C" fn write_ffi(fd : Int32, buf : Bytes, len~ : Int32) -> Int32 = "write"
+
+///|
+/// 把一条回复直接写到标准输出。
+fn write_reply(line : String) -> Unit {
   let data = @utf8.encode(line + "\n")
-  @stdio.stdout.write(data)
+  ignore(write_ffi(1, data, len=data.length()))
 }
 
 ///|
-async fn main {
-  init_stdio()
+/// 作为 MCP 客户端启动的子进程，通过标准输入输出处理 JSON-RPC。
+fn main {
   serve()
 }
 
 ///|
-/// 先按字节分帧，再解码完整消息，避免拆开跨两次读取的 UTF-8 字符。
-async fn serve() -> Unit {
-  let pending : Array[Byte] = []
+/// 从 stdin 读取字节。收到完整 JSON 后就处理，也兼容消息末尾省略换行。
+fn serve() -> Unit {
+  let mut pending : String = ""
   let buf = FixedArray::make(4096, b'\x00')
   while true {
-    let len = @stdio.stdin.read_into(buf.mut_view())
-    if len == 0 {
+    let n = read_ffi(0, buf, len=4096)
+    if n == 0 {
       break
     }
-    drain_messages(buf, len, pending)
+    pending = pending + @utf8.decode_lossy(Bytes::from_array(buf[0:n]))
+    pending = drain_messages(pending)
   }
-  if !pending.is_empty() {
-    ignore(handle_line(pending, framed=true))
-  }
+  // 标准输入关闭时，再尝试处理剩余的完整消息。
+  pending = drain_messages(pending)
 }
 
 ///|
-async fn drain_messages(
-  buf : FixedArray[Byte],
-  len : Int32,
-  pending : Array[Byte],
-) -> Unit {
-  for index in 0..<len {
-    let byte = buf[index]
-    if byte == b'\n' {
-      ignore(handle_line(pending, framed=true))
-      pending.clear()
-    } else {
-      pending.push(byte)
+/// 处理缓冲区开头的所有完整消息，返回尚未处理的部分。
+fn drain_messages(pending : String) -> String {
+  match pending.find("\n") {
+    Some(pos) => {
+      let message = pending[0:pos].to_owned().trim()
+      if message != "" {
+        handle_line(message)
+      }
+      drain_messages(pending[pos + 1:].to_owned())
+    }
+    None => {
+      let trimmed = pending.trim()
+      if trimmed == "" {
+        return ""
+      }
+      let request = @json.parse(trimmed) catch { _ => return pending }
+      match handle_message(request) {
+        Some(reply) => write_reply(reply)
+        None => ()
+      }
+      ""
     }
   }
-
-  if handle_line(pending, framed=false) {
-    pending.clear()
-  }
 }
 
 ///|
-async fn handle_line(line : Array[Byte], framed~ : Bool) -> Bool {
-  if line.is_empty() {
-    return true
-  }
-  let text = @utf8.decode_lossy(Bytes::from_array(line))
-  let trimmed = text.trim()
-  if trimmed == "" {
-    return true
-  }
-  let request = @json.parse(trimmed) catch {
-    error => {
-      if framed {
-        write_reply(rpc_error(None, -32700, "parse error: \{error}"))
-      }
-      return framed
+/// 解析一条请求，写出需要返回的回复。
+fn handle_line(line : StringView) -> Unit {
+  let request = @json.parse(line) catch {
+    parse_error => {
+      write_reply(rpc_error(None, -32700, "parse error: \{parse_error}"))
+      return
     }
   }
   match handle_message(request) {
     Some(reply) => write_reply(reply)
     None => ()
   }
-  true
 }
 
 ///|
+/// 按 JSON-RPC 方法名分发，通知类消息不回包。
 fn handle_message(request : Json) -> String? {
-  guard request is Object(obj) else {
-    return Some(rpc_error(None, -32600, "request must be a JSON object"))
+  let obj = match request {
+    Object(obj) => obj
+    _ => return Some(rpc_error(None, -32600, "request must be a JSON object"))
   }
   let id = obj.get("id")
-  guard obj.get("method") is Some(String(method_name)) else {
-    return Some(rpc_error(id, -32600, "missing string method field"))
+  let method_name = match obj.get("method") {
+    Some(String(method_name)) => method_name
+    _ => return Some(rpc_error(id, -32600, "missing string `method` field"))
   }
   match method_name {
     "initialize" => Some(rpc_result(id, initialize_result()))
-    "ping" => Some(rpc_result(id, Json::empty_object()))
+    "ping" => Some(rpc_result(id, Map([])))
     "tools/list" => Some(rpc_result(id, tools_list()))
     "tools/call" => Some(rpc_result(id, call_tool(obj.get("params"))))
     _ =>
-      if method_name.has_prefix("notifications/") {
+      if method_name.contains("notifications/") {
         None
       } else {
         Some(rpc_error(id, -32601, "method not found: \{method_name}"))
@@ -100,106 +110,136 @@ fn handle_message(request : Json) -> String? {
 }
 
 ///|
-fn initialize_result() -> Json {
+/// 在初始化响应中声明工具能力，并返回服务端信息。
+fn initialize_result() -> Map[String, Json] {
   {
-    "protocolVersion": "2024-11-05",
-    "capabilities": { "tools": Json::empty_object() },
-    "serverInfo": { "name": "expense-tracker", "version": "0.1.0" },
+    "protocolVersion": Json("2024-11-05"),
+    "capabilities": Json::object({ "tools": Json::empty_object() }),
+    "serverInfo": Json::object({
+      "name": Json("expense-tracker"),
+      "version": Json("0.1.0"),
+    }),
   }
 }
 
 ///|
-fn rpc_result(id : Json?, result : Json) -> String {
-  let response : Json = {
-    "jsonrpc": "2.0",
-    "id": id.unwrap_or(Json::null()),
-    "result": result,
-  }
+/// 将结果包装成一行 JSON-RPC 成功回复。
+fn rpc_result(id : Json?, result : Map[String, Json]) -> String {
+  let response = Json::object({
+    "jsonrpc": Json("2.0"),
+    "id": match id {
+      Some(value) => value
+      None => Json::null()
+    },
+    "result": Json::object(result),
+  })
   response.stringify()
 }
 
 ///|
+/// 将错误码和错误消息包装成 JSON-RPC 回复。
 fn rpc_error(id : Json?, code : Int32, message : String) -> String {
-  let response : Json = {
-    "jsonrpc": "2.0",
-    "id": id.unwrap_or(Json::null()),
-    "error": { "code": Json(code), "message": Json(message) },
-  }
+  let response = Json::object({
+    "jsonrpc": Json("2.0"),
+    "id": match id {
+      Some(value) => value
+      None => Json::null()
+    },
+    "error": Json::object({ "code": Json(code), "message": Json(message) }),
+  })
   response.stringify()
 }
 
 ///|
-fn call_tool(params : Json?) -> Json {
-  guard params is Some(Object(fields)) else {
-    return tool_error("missing params object")
+/// 根据工具名分发 tools/call。
+fn call_tool(params : Json?) -> Map[String, Json] {
+  let name = match params {
+    Some(Object(obj)) =>
+      match obj.get("name") {
+        Some(String(name)) => name
+        _ => return tool_error("missing string `name` in params")
+      }
+    _ => return tool_error("missing `params` object")
   }
-  guard fields.get("name") is Some(String(name)) else {
-    return tool_error("missing string name in params")
+  let arguments = match params {
+    Some(Object(obj)) =>
+      match obj.get("arguments") {
+        Some(arguments) => arguments
+        None => Json::empty_object()
+      }
+    _ => Json::empty_object()
   }
-  let args = fields.get("arguments").unwrap_or(Json::empty_object())
   match name {
-    "add_expense" => tool_add_expense(args)
-    "list_expenses" => tool_list_expenses(args)
+    "add_expense" => tool_add_expense(arguments)
+    "list_expenses" => tool_list_expenses(arguments)
     "stats" => tool_stats()
     _ => tool_error("unknown tool: \{name}")
   }
 }
 
 ///|
-fn tool_add_expense(args : Json) -> Json {
-  guard args is Object(fields) else {
-    return tool_error("arguments must be a JSON object")
+/// 读取金额、分类和可选备注，添加一笔支出。
+fn tool_add_expense(args : Json) -> Map[String, Json] {
+  let fields = match args {
+    Object(fields) => fields
+    _ => return tool_error("`arguments` must be a JSON object")
   }
-  guard fields.get("amount") is Some(Number(amount, ..)) else {
-    return tool_error("amount must be a number")
+  let amount = match fields.get("amount") {
+    Some(Number(amount, ..)) => amount
+    _ => return tool_error("`amount` must be a number")
   }
-  guard fields.get("category") is Some(String(name)) else {
-    return tool_error("category must be a string")
-  }
-  let category = @mcp_server_by_moonbit.Category::from_string(name) catch {
-    error => return tool_error(Show::to_string(error))
+  let category = match fields.get("category") {
+    Some(String(name)) =>
+      @mcp_server.Category::from_string(name) catch {
+        err => return tool_error(err.to_string())
+      }
+    _ => return tool_error("`category` must be a string")
   }
   let note = match fields.get("note") {
     Some(String(note)) => note
     _ => ""
   }
   try {
-    let expense = @mcp_server_by_moonbit.add(amount, category, note)
+    let expense = @mcp_server.add(amount, category, note)
     tool_ok("Recorded: \{expense.to_json().stringify()}")
   } catch {
-    error => tool_error(Show::to_string(error))
+    err => tool_error(err.to_string())
   }
 }
 
 ///|
-fn tool_list_expenses(args : Json) -> Json {
+/// 列出账目，支持可选的分类筛选条件。
+fn tool_list_expenses(args : Json) -> Map[String, Json] {
   let category = match args {
     Object(fields) =>
       match fields.get("category") {
         Some(String(name)) =>
-          Some(@mcp_server_by_moonbit.Category::from_string(name)) catch {
-            error => return tool_error(Show::to_string(error))
+          Some(@mcp_server.Category::from_string(name)) catch {
+            err => return tool_error(err.to_string())
           }
         None => None
-        _ => return tool_error("category must be a string")
+        _ => return tool_error("`category` must be a string")
       }
     _ => None
   }
-  let expenses = @mcp_server_by_moonbit.list(category?)
+  let expenses = match category {
+    Some(cat) => @mcp_server.list(category=cat)
+    None => @mcp_server.list()
+  }
   if expenses.is_empty() {
     tool_ok("No expenses recorded yet.")
   } else {
-    tool_ok(
-      expenses.iter().map(expense => expense.to_json().stringify()).join("\n"),
-    )
+    let lines = expenses.map(fn(expense) { expense.to_json().stringify() })
+    tool_ok(lines.iter().join("\n"))
   }
 }
 
 ///|
-fn tool_stats() -> Json {
-  let (total, by_category) = @mcp_server_by_moonbit.stats()
+/// 按分类顺序显示总额和各分类小计。
+fn tool_stats() -> Map[String, Json] {
+  let (total, by_category) = @mcp_server.stats()
   let lines = ["Total: \{total}"]
-  for category in @mcp_server_by_moonbit.all_categories() {
+  for category in @mcp_server.all_categories() {
     match by_category.get(category) {
       Some(amount) => lines.push("  \{category.to_string()}: \{amount}")
       None => ()
@@ -209,76 +249,90 @@ fn tool_stats() -> Json {
 }
 
 ///|
-fn tool_ok(text : String) -> Json {
-  tool_result(text, is_error=false)
-}
-
-///|
-fn tool_error(message : String) -> Json {
-  tool_result(message, is_error=true)
-}
-
-///|
-fn tool_result(text : String, is_error~ : Bool) -> Json {
+/// 将成功结果表示为一个文本块。
+fn tool_ok(text : String) -> Map[String, Json] {
   {
-    "content": [{ "type": "text", "text": Json(text) }],
-    "isError": Json(is_error),
+    "content": Json([Json::object({ "type": Json("text"), "text": Json(text) })]),
+    "isError": Json(false),
   }
 }
 
 ///|
-fn tools_list() -> Json {
-  { "tools": [tool_meta_add(), tool_meta_list(), tool_meta_stats()] }
+/// 将工具错误表示为一个文本块，并标记失败。
+fn tool_error(message : String) -> Map[String, Json] {
+  {
+    "content": Json([
+      Json::object({ "type": Json("text"), "text": Json(message) }),
+    ]),
+    "isError": Json(true),
+  }
+}
+
+///|
+/// 返回 tools/list 的三个工具描述。
+fn tools_list() -> Map[String, Json] {
+  { "tools": Json([tool_meta_add(), tool_meta_list(), tool_meta_stats()]) }
 }
 
 ///|
 fn tool_meta_add() -> Json {
-  {
-    "name": "add_expense",
-    "description": "Record an expense in the server's memory. Restarting the server clears the entries.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "amount": {
-          "type": "number",
-          "description": "Amount spent, greater than zero.",
-        },
-        "category": {
-          "type": "string",
-          "description": "One of: food, transport, shopping, entertainment, other.",
-        },
-        "note": {
-          "type": "string",
-          "description": "Optional note for the expense.",
-        },
-      },
-      "required": ["amount", "category"],
-    },
-  }
+  Json::object({
+    "name": Json("add_expense"),
+    "description": Json(
+      "Record one expense. Entries live in server memory and are lost when the server restarts.",
+    ),
+    "inputSchema": Json::object({
+      "type": Json("object"),
+      "properties": Json::object({
+        "amount": Json::object({
+          "type": Json("number"),
+          "description": Json("How much was spent; must be greater than 0."),
+        }),
+        "category": Json::object({
+          "type": Json("string"),
+          "description": Json(
+            "One of: food, transport, shopping, entertainment, other.",
+          ),
+        }),
+        "note": Json::object({
+          "type": Json("string"),
+          "description": Json("Optional note about this expense."),
+        }),
+      }),
+      "required": Json([Json("amount"), Json("category")]),
+    }),
+  })
 }
 
 ///|
 fn tool_meta_list() -> Json {
-  {
-    "name": "list_expenses",
-    "description": "List recorded expenses, with an optional category filter.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "category": {
-          "type": "string",
-          "description": "Filter by food, transport, shopping, entertainment or other. Omit to list all expenses.",
-        },
-      },
-    },
-  }
+  Json::object({
+    "name": Json("list_expenses"),
+    "description": Json(
+      "List recorded expenses, optionally filtered by category.",
+    ),
+    "inputSchema": Json::object({
+      "type": Json("object"),
+      "properties": Json::object({
+        "category": Json::object({
+          "type": Json("string"),
+          "description": Json(
+            "Optional. One of: food, transport, shopping, entertainment, other.",
+          ),
+        }),
+      }),
+    }),
+  })
 }
 
 ///|
 fn tool_meta_stats() -> Json {
-  {
-    "name": "stats",
-    "description": "Show total spending and subtotals by category.",
-    "inputSchema": { "type": "object", "properties": Json::empty_object() },
-  }
+  Json::object({
+    "name": Json("stats"),
+    "description": Json("Show total spending and per-category subtotals."),
+    "inputSchema": Json::object({
+      "type": Json("object"),
+      "properties": Json::empty_object(),
+    }),
+  })
 }

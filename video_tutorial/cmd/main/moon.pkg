@@ -1,9 +1,0 @@
-import {
-  "solenovex/mcp_server",
-  "moonbitlang/core/json",
-  "moonbitlang/core/encoding/utf8",
-}
-
-pkgtype(kind: "executable")
-
-supported_targets = "-all+native"

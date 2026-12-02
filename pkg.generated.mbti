@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "wuyh266/mcp_server_by_moonbit"
+package "solenovex/mcp_server"
 
 import {
   "moonbitlang/core/debug",
@@ -22,6 +22,7 @@ pub(all) suberror ExpenseError {
   UnknownCategory(String)
   InvalidAmount(Double)
 }
+pub fn ExpenseError::to_string(Self) -> String
 pub impl Show for ExpenseError
 
 // Types and methods
