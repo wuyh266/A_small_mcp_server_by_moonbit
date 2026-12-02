@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "expense-tracker": {
+      "command": "D:\\Moonbit\\mcp_server_by_moonbit\\video_tutorial\\_build\\native\\release\\build\\cmd\\main\\main.exe"
+    }
+  }
+}
