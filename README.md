@@ -1,6 +1,6 @@
 # mcp_server_by_moonbit
 
-这是我跟着视频用 MoonBit 复原的本地记账 MCP 服务（`0.1.0`），模块名为 `solenovex/mcp_server`。服务通过 C FFI 调用 `read` 和 `write`，用字符串缓冲和递归分帧处理 JSON-RPC 消息，并通过标准输入输出与 Claude Desktop 等客户端通信。
+这是我跟着视频用 MoonBit 复原的本地记账 MCP 服务（`0.1.0`），模块名为 `solenovex/mcp_server`。服务通过 C FFI 调用 `read` 和 `write`，用字节缓冲和递归分帧处理 JSON-RPC 消息，并通过标准输入输出与 Claude Desktop 等客户端通信。
 
 ## 已实现的功能
 

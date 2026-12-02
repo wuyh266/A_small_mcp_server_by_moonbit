@@ -1,5 +1,5 @@
 ///|
-/// 从文件描述符读取原始字节。输入结束时返回 0。
+/// 从文件描述符读取原始字节。输入结束时返回 0，读取失败时返回负数。
 #borrow(buf)
 extern "C" fn read_ffi(
   fd : Int32,
@@ -28,42 +28,44 @@ fn main {
 ///|
 /// 从 stdin 读取字节。收到完整 JSON 后就处理，也兼容消息末尾省略换行。
 fn serve() -> Unit {
-  let mut pending : String = ""
+  let mut pending : Bytes = b""
   let buf = FixedArray::make(4096, b'\x00')
   while true {
     let n = read_ffi(0, buf, len=4096)
-    if n == 0 {
+    if n <= 0 {
       break
     }
-    pending = pending + @utf8.decode_lossy(Bytes::from_array(buf[0:n]))
-    pending = drain_messages(pending)
+    let input = pending + Bytes::from_array(buf[0:n])
+    pending = drain_messages(input[:]).to_owned()
   }
-  // 标准输入关闭时，再尝试处理剩余的完整消息。
-  pending = drain_messages(pending)
+  // 结束读取后，再尝试处理剩余的完整消息。
+  ignore(drain_messages(pending[:]))
 }
 
 ///|
-/// 处理缓冲区开头的所有完整消息，返回尚未处理的部分。
-fn drain_messages(pending : String) -> String {
-  match pending.find("\n") {
+/// 先按换行字节分帧，再解码 UTF-8，保留尚未处理的字节。
+fn drain_messages(pending : BytesView) -> BytesView {
+  match pending.find(b"\n"[:]) {
     Some(pos) => {
-      let message = pending[0:pos].to_owned().trim()
+      let text = @utf8.decode_lossy(pending[:pos])
+      let message = text.trim()
       if message != "" {
         handle_line(message)
       }
-      drain_messages(pending[pos + 1:].to_owned())
+      drain_messages(pending[pos + 1:])
     }
     None => {
-      let trimmed = pending.trim()
+      let text = @utf8.decode_lossy(pending)
+      let trimmed = text.trim()
       if trimmed == "" {
-        return ""
+        return b""[:]
       }
       let request = @json.parse(trimmed) catch { _ => return pending }
       match handle_message(request) {
         Some(reply) => write_reply(reply)
         None => ()
       }
-      ""
+      b""[:]
     }
   }
 }
